@@ -1,4 +1,4 @@
-# !bin/sh
+#!/bin/sh
 # ECEA 5305
 # Assignment 1 : Bash Scripting Basics
 # David Santos
