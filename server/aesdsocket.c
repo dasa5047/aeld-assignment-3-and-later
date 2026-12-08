@@ -118,8 +118,8 @@ int handle_client(int clientfd)
 
 int main(int argc, char *argv[])
 {
-    (void)argc;
-    (void)argv;
+    // check mode: daemon or foreground
+    int daemon_mode = (argc == 2 && strcmp(argv[1], "-d") == 0);
 
     openlog("aesdsocket", LOG_PID | LOG_PERROR, LOG_USER);
     syslog(LOG_INFO, "aesdsocket starting");
@@ -181,6 +181,39 @@ int main(int argc, char *argv[])
         return -1;
     }
 
+        // Become a daemon only after bind/listen succeeded
+    if (daemon_mode) {
+        pid_t pid = fork();
+        if (pid == -1) {
+            syslog(LOG_ERR, "fork: %s", strerror(errno));
+            close(sockfd);
+            closelog();
+            return -1;
+        }
+        if (pid > 0) {
+            // parent: daemon started, exit and return the shell prompt
+            exit(0);
+        }
+        // child: detach from the terminal
+        if (setsid() == -1) {
+            syslog(LOG_ERR, "setsid: %s", strerror(errno));
+            close(sockfd);
+            closelog();
+            return -1;
+        }
+        if (chdir("/") == -1) {
+            syslog(LOG_ERR, "chdir: %s", strerror(errno));
+        }
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull != -1) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO) {
+                close(devnull);
+            }
+        }
+    }
     syslog(LOG_INFO, "listening on port 9000");
 
     struct sockaddr_storage client_addr;
