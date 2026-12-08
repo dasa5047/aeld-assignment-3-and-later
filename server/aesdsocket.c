@@ -13,10 +13,17 @@
 
 #define DATA_FILE "/var/tmp/aesdsocketdata"
 
+static volatile sig_atomic_t caught_signal = 0;
+
+static void signal_handler(int signo)
+{
+    (void)signo;
+    caught_signal = 1;
+}
 
 int append_to_file(const char *data, size_t len)
 {
-    // Open File
+    // Open file for appending, create if missing
     int fd = open(DATA_FILE, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd == -1) {
         syslog(LOG_ERR, "open %s: %s", DATA_FILE, strerror(errno));
@@ -29,24 +36,21 @@ int append_to_file(const char *data, size_t len)
         close(fd);
         return -1;
     }
-    // Close file
     close(fd);
     return 0;
 }
 
 int send_file_to_client(int clientfd)
 {
-    // Open File
     int fd = open(DATA_FILE, O_RDONLY);
     if (fd == -1) {
         syslog(LOG_ERR, "open %s for read: %s", DATA_FILE, strerror(errno));
         return -1;
     }
-    // Read File
+    // Read the file in chunks and send each one completely
     char filebuf[1024];
     ssize_t n;
     while ((n = read(fd, filebuf, sizeof filebuf)) > 0) {
-        // Send data to client
         ssize_t sent_total = 0;
         while (sent_total < n) {
             ssize_t sent = send(clientfd, filebuf + sent_total, n - sent_total, 0);
@@ -58,13 +62,11 @@ int send_file_to_client(int clientfd)
             sent_total += sent;
         }
     }
-    // Check for read error
     if (n == -1) {
         syslog(LOG_ERR, "read %s: %s", DATA_FILE, strerror(errno));
         close(fd);
         return -1;
     }
-    // Close file
     close(fd);
     return 0;
 }
@@ -75,14 +77,16 @@ int handle_client(int clientfd)
     char *buf = NULL;
     size_t buf_len = 0;
 
-    while (1) {
+    while (!caught_signal) {
         ssize_t received = recv(clientfd, chunk, sizeof chunk, 0);
         if (received == 0) {
-            // no clients
+            // client closed the connection
             break;
         }
         if (received == -1) {
-            syslog(LOG_ERR, "recv: %s", strerror(errno));
+            if (errno != EINTR) {
+                syslog(LOG_ERR, "recv: %s", strerror(errno));
+            }
             break;
         }
 
@@ -97,6 +101,7 @@ int handle_client(int clientfd)
         memcpy(buf + buf_len, chunk, received);
         buf_len += received;
 
+        // a newline completes the packet
         if (memchr(buf, '\n', buf_len)) {
             if (append_to_file(buf, buf_len) == -1) {
                 syslog(LOG_ERR, "failed to append packet");
@@ -108,13 +113,8 @@ int handle_client(int clientfd)
         }
     }
     free(buf);
-
     return 0;
 }
-
-
-
-
 
 int main(int argc, char *argv[])
 {
@@ -124,6 +124,16 @@ int main(int argc, char *argv[])
     openlog("aesdsocket", LOG_PID | LOG_PERROR, LOG_USER);
     syslog(LOG_INFO, "aesdsocket starting");
 
+    // Set up signal handling for SIGINT and SIGTERM
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = signal_handler;
+    if (sigaction(SIGINT, &sa, NULL) == -1 || sigaction(SIGTERM, &sa, NULL) == -1) {
+        syslog(LOG_ERR, "sigaction: %s", strerror(errno));
+        closelog();
+        return -1;
+    }
+
     // Set up the hints structure for getaddrinfo
     struct addrinfo hints, *res;
     memset(&hints, 0, sizeof hints);
@@ -131,16 +141,12 @@ int main(int argc, char *argv[])
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_flags = AI_PASSIVE;
 
-    // get address info
     int info_status = getaddrinfo(NULL, "9000", &hints, &res);
-
-    //check for errors
     if (info_status != 0) {
         syslog(LOG_ERR, "getaddrinfo: %s", gai_strerror(info_status));
         closelog();
         return -1;
     }
-    // create socket
 
     int sockfd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
     if (sockfd == -1) {
@@ -149,7 +155,7 @@ int main(int argc, char *argv[])
         closelog();
         return -1;
     }
-    // set socket options
+
     int socket_opt = 1;
     if (setsockopt(sockfd, SOL_SOCKET, SO_REUSEADDR, &socket_opt, sizeof socket_opt) == -1) {
         syslog(LOG_ERR, "setsockopt: %s", strerror(errno));
@@ -159,9 +165,8 @@ int main(int argc, char *argv[])
         return -1;
     }
 
-    // bind it 
     int bind_status = bind(sockfd, res->ai_addr, res->ai_addrlen);
-    freeaddrinfo(res);           
+    freeaddrinfo(res);
     if (bind_status == -1) {
         syslog(LOG_ERR, "bind: %s", strerror(errno));
         close(sockfd);
@@ -169,7 +174,6 @@ int main(int argc, char *argv[])
         return -1;
     }
 
-    // listen
     if (listen(sockfd, 10) == -1) {
         syslog(LOG_ERR, "listen: %s", strerror(errno));
         close(sockfd);
@@ -177,45 +181,41 @@ int main(int argc, char *argv[])
         return -1;
     }
 
-    // notify server up and running
     syslog(LOG_INFO, "listening on port 9000");
 
-    // variable declarations for client connection
     struct sockaddr_storage client_addr;
-    socklen_t client_addr_len = sizeof client_addr;
+    socklen_t client_addr_len;
     char client_ip[INET_ADDRSTRLEN];
     int clientfd;
 
-
-    // main loop for cleint connections
-    while (1) {
+    // main loop for client connections
+    while (!caught_signal) {
         client_addr_len = sizeof client_addr;
         clientfd = accept(sockfd, (struct sockaddr *)&client_addr, &client_addr_len);
         if (clientfd == -1) {
-            syslog(LOG_ERR, "accept: %s", strerror(errno));
-            continue;
+            if (errno != EINTR) {
+                syslog(LOG_ERR, "accept: %s", strerror(errno));
+            }
+            continue;   // loop condition re-checks caught_signal
         }
-        inet_ntop(client_addr.ss_family, &((struct sockaddr_in *)&client_addr)->sin_addr, client_ip, sizeof client_ip);
+        inet_ntop(client_addr.ss_family, &((struct sockaddr_in *)&client_addr)->sin_addr,
+                  client_ip, sizeof client_ip);
         syslog(LOG_INFO, "Accepted connection from %s", client_ip);
 
-
-
-        // handle client connection
-        int client_status = handle_client(clientfd);
-        if (client_status == -1) {
+        if (handle_client(clientfd) == -1) {
             syslog(LOG_ERR, "Error handling client %s", client_ip);
         }
-
 
         close(clientfd);
         syslog(LOG_INFO, "Closed connection from %s", client_ip);
     }
 
-
+    // cleanup on exit
+    if (caught_signal) {
+        syslog(LOG_INFO, "Caught signal, exiting");
+    }
     close(sockfd);
+    remove(DATA_FILE);
     closelog();
     return 0;
 }
-
-
-
