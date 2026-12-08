@@ -1,0 +1,5 @@
+david@the-edge-compute:~/Documents/Schoolwork/aeld-assignment-1/finder-app$ make clean && make CROSS_COMPILE=aarch64-none-linux-gnu- && file writer
+rm -f writer *.o
+aarch64-none-linux-gnu-gcc -Wall -Werror writer.c -c
+aarch64-none-linux-gnu-gcc -Wall -Werror writer.o -o writer
+writer: ELF 64-bit LSB executable, ARM aarch64, version 1 (SYSV), dynamically linked, interpreter /lib/ld-linux-aarch64.so.1, for GNU/Linux 3.7.0, with debug_info, not stripped
