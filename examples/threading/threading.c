@@ -13,7 +13,28 @@ void* threadfunc(void* thread_param)
 
     // TODO: wait, obtain mutex, wait, release mutex as described by thread_data structure
     // hint: use a cast like the one below to obtain thread arguments from your parameter
-    //struct thread_data* thread_func_args = (struct thread_data *) thread_param;
+    struct thread_data* thread_func_args = (struct thread_data *) thread_param;
+
+
+
+    // wait for obtaining mutex
+    usleep(thread_func_args->wait_to_obtain_ms * 1000);
+    // obtain mutex
+    int result_1 = pthread_mutex_lock(thread_func_args->mutex);
+    // wait for releasing mutex
+    usleep(thread_func_args->wait_to_release_ms * 1000);
+    // release mutex
+    int result_2 = pthread_mutex_unlock(thread_func_args->mutex);
+
+    if (result_1 == 0 && result_2 == 0) {
+        DEBUG_LOG("Thread completed successfully");
+        thread_func_args->thread_complete_success = true;
+    } else {
+        ERROR_LOG("Thread encountered an error while locking or unlocking the mutex");
+        thread_func_args->thread_complete_success = false;
+    }
+
+
     return thread_param;
 }
 
@@ -28,6 +49,30 @@ bool start_thread_obtaining_mutex(pthread_t *thread, pthread_mutex_t *mutex,int 
      *
      * See implementation details in threading.h file comment block
      */
-    return false;
+
+
+    struct thread_data* data = malloc(sizeof(struct thread_data));
+    if (!data) {
+        ERROR_LOG("Allocation Failed");
+        return false;
+    }
+    // Initialize the thread_data with args
+    data->mutex = mutex;
+    data->wait_to_obtain_ms = wait_to_obtain_ms;
+    data->wait_to_release_ms = wait_to_release_ms;
+    data->thread_complete_success = false;
+
+    // Create the thread
+    int result = pthread_create(thread, NULL, threadfunc, data);
+
+
+    // check status
+    if (result != 0) {
+        ERROR_LOG("Failed to create thread");
+        free(data);
+        return false;
+    }
+
+    return true;
 }
 
